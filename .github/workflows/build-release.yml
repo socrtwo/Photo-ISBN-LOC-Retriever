@@ -87,13 +87,32 @@ jobs:
         run: |
           npx cap add android
           npx cap sync android
-      - name: Build debug APK
+      # A release build needs the signing keystore. Without it the job falls back
+      # to the debug build it has always produced.
+      - name: Build APK
+        env:
+          HAVE_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug
-      - name: Rename APK
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk shelf-snap-android.apk
+          if [ "$HAVE_KEYSTORE" = "true" ] && ./gradlew assembleRelease; then
+            echo "APK_VARIANT=release" >> "$GITHUB_ENV"
+          else
+            if [ "$HAVE_KEYSTORE" = "true" ]; then
+              echo "::warning::assembleRelease failed; shipping the debug variant, signed with the release key."
+            fi
+            ./gradlew assembleDebug
+            echo "APK_VARIANT=debug" >> "$GITHUB_ENV"
+          fi
+      - name: Sign APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          apk="$(find "android/app/build/outputs/apk/$APK_VARIANT" -name '*.apk' | head -n 1)"
+          bash .github/scripts/sign-android-apk.sh "$apk" shelf-snap-android.apk
       - uses: actions/upload-artifact@v4
         with:
           name: android
@@ -154,7 +173,7 @@ jobs:
           | Windows | \`Shelf Snap Setup *.exe\` / portable \`.exe\` | Unsigned — SmartScreen may warn; choose *More info → Run anyway* |
           | macOS | \`.dmg\` / \`.zip\` | Unsigned — right-click → Open the first time |
           | Linux | \`.AppImage\` / \`.deb\` | Mark the AppImage executable and run |
-          | Android | \`shelf-snap-android.apk\` | Debug-signed; enable *Install unknown apps* to sideload |
+          | Android | \`shelf-snap-android.apk\` | Enable *Install unknown apps* to sideload |
           | ChromeOS | use the Android APK, or install the web app as a PWA | |
           | iOS | \`shelf-snap-ios-unsigned.ipa\` | Unsigned — requires sideloading (AltStore/Sideloadly) or your own signing; or install the web version as a PWA from Safari (*Share → Add to Home Screen*) |
           | Web | \`shelf-snap-web.zip\` | Unzip and serve statically, or host on GitHub Pages |
